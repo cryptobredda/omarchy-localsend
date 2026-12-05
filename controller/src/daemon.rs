@@ -269,7 +269,7 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
     }
     controller.start_refresh();
 
-    emit_daemon_event(
+    let _ = emit_daemon_event(
         "ready",
         json!({
             "socket": controller.socket,
@@ -353,7 +353,7 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
     let _ = tokio::time::timeout(Duration::from_secs(2), socket_task).await;
     drop(socket_guard);
 
-    emit_daemon_event("stopped", json!({"status": "stopped"}));
+    let _ = emit_daemon_event("stopped", json!({"status": "stopped"}));
     Ok(())
 }
 
@@ -2291,9 +2291,15 @@ async fn shutdown_signal() {
     }
 }
 
-fn emit_daemon_event(event: &str, result: serde_json::Value) {
+/// Writes one event line to stdout. Returns false when stdout is gone (the
+/// supervising shell exited); never panics, unlike `println!`.
+fn emit_daemon_event(event: &str, result: serde_json::Value) -> bool {
+    use std::io::Write;
     let value = json!({"ok": true, "event": event, "result": result});
-    println!("{value}");
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{value}")
+        .and_then(|()| stdout.flush())
+        .is_ok()
 }
 
 fn now() -> String {
