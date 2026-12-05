@@ -269,13 +269,17 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
     }
     controller.start_refresh();
 
+    // Ignoring the result is deliberate: a dead stdout is noticed on the next
+    // `changed` event and ends the loop cleanly.
     let _ = emit_daemon_event(
         "ready",
         json!({
             "socket": controller.socket,
             "port": controller.identity.port,
             "alias": controller.identity.alias,
-            "pid": std::process::id()
+            "pid": std::process::id(),
+            // Tells the shell it can refresh on `changed` instead of polling.
+            "events": ["changed"]
         }),
     );
 
@@ -289,25 +293,44 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
     tokio::pin!(shutdown_signal);
 
     let mut stop = false;
+    // Set whenever the snapshot may have changed; flushed as one `changed`
+    // event per progress tick so the shell refreshes without fast polling.
+    let mut dirty = false;
     while !stop {
         tokio::select! {
             Some(call) = rpc_rx.recv() => {
+                // Read-only requests must not mark the state dirty: the shell
+                // answers `changed` with a snapshot, which would loop.
+                if !matches!(call.request, RpcRequest::Ping {} | RpcRequest::Snapshot {}) {
+                    dirty = true;
+                }
                 stop = controller.handle_rpc(call).await;
             }
             Some(event) = server_rx.recv() => {
                 controller.handle_server_event(event);
+                dirty = true;
                 if controller.status == "error" {
                     stop = true;
                 }
             }
             Some(event) = discovery_rx.recv() => {
                 controller.handle_discovery_event(event);
+                dirty = true;
             }
             Some(event) = internal_rx.recv() => {
                 controller.handle_internal_event(event);
+                dirty = true;
             }
             _ = progress_tick.tick() => {
                 controller.sync_progress();
+                if dirty {
+                    dirty = false;
+                    // A closed stdout means the shell that supervises this
+                    // daemon is gone: shut down cleanly instead of panicking.
+                    if !emit_daemon_event("changed", json!({})) {
+                        stop = true;
+                    }
+                }
             }
             _ = announce_tick.tick() => {
                 if controller.refresh_id.is_none() {

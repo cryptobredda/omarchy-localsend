@@ -38,6 +38,9 @@ Item {
     return false
   }
 
+  // True once the controller announces `changed` events (controller 2.0.4+);
+  // older controllers keep the 1.5 s snapshot poll.
+  property bool _eventDriven: false
   property bool _intentionalStop: false
   property bool _restartRequested: false
   property int _restartAttempt: 0
@@ -122,7 +125,13 @@ Item {
       lastError = concise(line)
       return
     }
+    if (parsed && parsed.event === "changed" && parsed.ok === true) {
+      if (ready) queueSnapshot()
+      return
+    }
     if (parsed && parsed.event === "ready" && parsed.ok === true) {
+      const events = parsed.result && parsed.result.events
+      _eventDriven = events instanceof Array && events.indexOf("changed") !== -1
       ready = true
       phase = "running"
       lastError = ""
@@ -378,7 +387,10 @@ Item {
 
   Timer {
     id: pollTimer
-    interval: root.incoming || root.hasActiveTransfer ? 450 : 1500
+    // Progress is not evented, so active transfers still poll fast. Otherwise
+    // an event-driven controller only needs a slow fallback poll (device
+    // online/offline ageing produces no event).
+    interval: root.hasActiveTransfer ? 450 : (root._eventDriven ? 15000 : (root.incoming ? 450 : 1500))
     repeat: true
     running: root.ready
     triggeredOnStart: true
@@ -422,6 +434,7 @@ Item {
     onExited: function(exitCode, exitStatus) {
       startupTimeout.stop()
       root.ready = false
+      root._eventDriven = false
       root.phase = "stopped"
       root.daemon = ({})
       root.devices = []
