@@ -64,8 +64,21 @@ Panel {
     return value.toUpperCase()
   }
 
+  // LocalSend text messages travel as one text/plain "file". Received ones are
+  // copied to the clipboard and never written to disk, so they have no
+  // destination path; sent ones have no source path.
+  function isTextMessage(transfer) {
+    if (!transfer || !(transfer.files instanceof Array) || transfer.files.length !== 1) return false
+    var file = transfer.files[0]
+    if (!file || String(file.mimeType || "").indexOf("text/") !== 0) return false
+    if (String(transfer.direction || "") === "incoming")
+      return String(transfer.state || "") === "completed" && !file.destinationPath
+    return !file.sourcePath
+  }
+
   function transferTitle(transfer) {
     if (!transfer) return "Transfer"
+    if (isTextMessage(transfer)) return "Text message"
     var files = transfer.files instanceof Array ? transfer.files : []
     var count = Number(transfer.fileCount || files.length || 0)
     if (count === 1 && files.length > 0) return String(files[0].name || "1 item")
@@ -755,7 +768,9 @@ Panel {
         }
 
         Text {
-          text: root.stateLabel(transfer ? transfer.state : "")
+          text: transferRow.transfer && String(transferRow.transfer.direction || "") === "incoming" && root.isTextMessage(transferRow.transfer)
+            ? "COPIED"
+            : root.stateLabel(transfer ? transfer.state : "")
           color: transferRow.failed ? root.urgent : (transferRow.active ? root.foreground : root.dim)
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption

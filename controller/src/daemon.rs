@@ -269,13 +269,17 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
     }
     controller.start_refresh();
 
-    emit_daemon_event(
+    // Ignoring the result is deliberate: a dead stdout is noticed on the next
+    // `changed` event and ends the loop cleanly.
+    let _ = emit_daemon_event(
         "ready",
         json!({
             "socket": controller.socket,
             "port": controller.identity.port,
             "alias": controller.identity.alias,
-            "pid": std::process::id()
+            "pid": std::process::id(),
+            // Tells the shell it can refresh on `changed` instead of polling.
+            "events": ["changed"]
         }),
     );
 
@@ -289,25 +293,44 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
     tokio::pin!(shutdown_signal);
 
     let mut stop = false;
+    // Set whenever the snapshot may have changed; flushed as one `changed`
+    // event per progress tick so the shell refreshes without fast polling.
+    let mut dirty = false;
     while !stop {
         tokio::select! {
             Some(call) = rpc_rx.recv() => {
+                // Read-only requests must not mark the state dirty: the shell
+                // answers `changed` with a snapshot, which would loop.
+                if !matches!(call.request, RpcRequest::Ping {} | RpcRequest::Snapshot {}) {
+                    dirty = true;
+                }
                 stop = controller.handle_rpc(call).await;
             }
             Some(event) = server_rx.recv() => {
                 controller.handle_server_event(event);
+                dirty = true;
                 if controller.status == "error" {
                     stop = true;
                 }
             }
             Some(event) = discovery_rx.recv() => {
                 controller.handle_discovery_event(event);
+                dirty = true;
             }
             Some(event) = internal_rx.recv() => {
                 controller.handle_internal_event(event);
+                dirty = true;
             }
             _ = progress_tick.tick() => {
                 controller.sync_progress();
+                if dirty {
+                    dirty = false;
+                    // A closed stdout means the shell that supervises this
+                    // daemon is gone: shut down cleanly instead of panicking.
+                    if !emit_daemon_event("changed", json!({})) {
+                        stop = true;
+                    }
+                }
             }
             _ = announce_tick.tick() => {
                 if controller.refresh_id.is_none() {
@@ -353,7 +376,7 @@ pub async fn run(config: DaemonConfig) -> Result<()> {
     let _ = tokio::time::timeout(Duration::from_secs(2), socket_task).await;
     drop(socket_guard);
 
-    emit_daemon_event("stopped", json!({"status": "stopped"}));
+    let _ = emit_daemon_event("stopped", json!({"status": "stopped"}));
     Ok(())
 }
 
@@ -2291,9 +2314,15 @@ async fn shutdown_signal() {
     }
 }
 
-fn emit_daemon_event(event: &str, result: serde_json::Value) {
+/// Writes one event line to stdout. Returns false when stdout is gone (the
+/// supervising shell exited); never panics, unlike `println!`.
+fn emit_daemon_event(event: &str, result: serde_json::Value) -> bool {
+    use std::io::Write;
     let value = json!({"ok": true, "event": event, "result": result});
-    println!("{value}");
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{value}")
+        .and_then(|()| stdout.flush())
+        .is_ok()
 }
 
 fn now() -> String {

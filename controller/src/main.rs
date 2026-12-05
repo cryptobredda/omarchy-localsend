@@ -79,7 +79,11 @@ enum Command {
 #[tokio::main]
 async fn main() {
     std::panic::set_hook(Box::new(|_| {
-        eprintln!(
+        // `eprintln!` panics when stderr is a closed pipe, and a panic inside
+        // the panic hook aborts the process with a core dump.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
             "{}",
             json!({
                 "ok": false,
