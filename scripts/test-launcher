@@ -5,7 +5,7 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # shellcheck disable=SC1091
-source "$repo_root/controller-release.env"
+source "$repo_root/releases/x86_64.env"
 
 sandbox="$(mktemp -d)"
 trap 'rm -rf -- "$sandbox"' EXIT
@@ -13,6 +13,13 @@ trap 'rm -rf -- "$sandbox"' EXIT
 mock_bin="$sandbox/bin"
 cache_dir="$sandbox/cache"
 install -d -- "$mock_bin" "$cache_dir"
+
+# Exercise the published x86-64 pin even on an ARM64 builder.
+cat > "$mock_bin/uname" <<'EOF'
+#!/usr/bin/env bash
+echo "${TEST_ARCH:-x86_64}"
+EOF
+chmod 0700 -- "$mock_bin/uname"
 
 cat > "$mock_bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -62,3 +69,49 @@ shopt -u nullglob
 
 [[ "${#temporary_files[@]}" -eq 1 ]]
 [[ "$(stat --format='%s' -- "${temporary_files[0]}")" == "$LOCALSEND_CONTROLLER_SIZE" ]]
+
+# Model the first ARM64 release without contacting GitHub.
+fixture="$sandbox/plugin"
+asset="localsend-controller-aarch64-unknown-linux-gnu"
+install -D -- "$repo_root/bin/localsend-controller" "$fixture/bin/localsend-controller"
+install -d -- "$fixture/releases" "$fixture/dist"
+command rm -- "$mock_bin/rm"
+export TEST_ARCH=aarch64 PATH="$mock_bin:$PATH" LOCALSEND_CONTROLLER_CACHE_DIR="$cache_dir"
+launcher="$fixture/bin/localsend-controller"
+if "$launcher" --version 2>"$sandbox/error"; then exit 1; fi
+grep -q -- '--install-local' "$sandbox/error"
+
+candidate="$fixture/dist/$asset"
+printf '#!/bin/sh\nprintf "ran %%s\\n" "$1"\n' > "$candidate"
+chmod 0700 -- "$candidate"
+size="$(stat -c %s -- "$candidate")"
+digest="$(sha256sum -- "$candidate")"
+digest="${digest%% *}"
+printf '%s %s\n' "$size" "$digest" > "$candidate.local-pin"
+[[ "$("$launcher" ping)" == "ran ping" ]]
+printf 'x' >> "$candidate"
+if "$launcher" ping 2>"$sandbox/error"; then exit 1; fi
+grep -q 'failed verification' "$sandbox/error"
+
+# A reviewed release takes precedence over the local build.
+cat > "$fixture/releases/aarch64.env" <<EOF
+LOCALSEND_CONTROLLER_TAG=$LOCALSEND_CONTROLLER_TAG
+LOCALSEND_CONTROLLER_SOURCE_SHA=$LOCALSEND_CONTROLLER_SOURCE_SHA
+LOCALSEND_CONTROLLER_ASSET=$asset
+LOCALSEND_CONTROLLER_SIZE=$size
+LOCALSEND_CONTROLLER_SHA256=$digest
+EOF
+truncate -s "$size" "$candidate"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+[[ "${!#}" == "$EXPECTED_URL" ]] || exit 64
+cat -- "$MOCK_ASSET"
+EOF
+export EXPECTED_URL="https://github.com/cryptobredda/omarchy-localsend/releases/download/$LOCALSEND_CONTROLLER_TAG/$asset"
+export MOCK_ASSET="$candidate"
+[[ "$("$launcher" snapshot)" == "ran snapshot" ]]
+[[ -x "$cache_dir/$asset" ]]
+export MOCK_ASSET="$sandbox/no-network"
+[[ "$("$launcher" ping)" == "ran ping" ]]
+if TEST_ARCH=armv7l "$launcher" ping 2>"$sandbox/error"; then exit 1; fi
+grep -q 'unsupported controller architecture' "$sandbox/error"

@@ -26,12 +26,22 @@ Quit any running LocalSend GUI first because both receivers use port `53317`, th
 omarchy plugin add https://github.com/cryptobredda/omarchy-localsend --enable --yes
 ```
 
-The plugin appears in the right side of the bar by default. On first use, its reviewed launcher downloads the checksum-pinned x86-64 controller from the repository's attested GitHub release. Rust is not required for installation, and the verified controller is reused while offline.
+The plugin appears in the right side of the bar by default. On x86-64, the launcher downloads the checksum-pinned controller from the attested GitHub release on first use. The verified controller is reused while offline.
+
+On ARM64 (`aarch64`), the current release has no prebuilt controller. With a stable Rust toolchain and a C build toolchain installed, run the following from the installed plugin once and again after controller source updates:
+
+```bash
+cd ~/.config/omarchy/plugins/bredda.localsend
+./scripts/build-controller --install-local
+./bin/localsend-controller --version
+```
+
+This builds the locked dependencies natively and records the local binary's size and SHA-256 in `dist/`. The launcher checks both before each execution. Once the plugin pins an official ARM64 release, the launcher uses that release automatically.
 
 Runtime requirements:
 
 - Omarchy 4.0 or newer, which provides the shell, file picker, and notification helpers
-- x86-64 Linux with glibc 2.39 or newer
+- x86-64 Linux with glibc 2.39 or newer, or ARM64 Linux with glibc
 - `curl` for the initial HTTPS artifact download
 - `coreutils` for the bounded download and size/SHA-256 verification
 - `util-linux` for `setpriv`
@@ -105,9 +115,9 @@ Cargo output is kept under `$XDG_CACHE_HOME/omarchy-localsend/target` by default
 
 ## Release Verification
 
-No compiled executable is committed to this repository. `bin/localsend-controller` is a readable Bash launcher, and `controller-release.env` pins one release tag, asset name, expected byte size, source commit, and SHA-256 digest. The launcher applies that byte ceiling while downloading, then verifies the exact size and digest before every execution and rejects modified or unexpected artifacts.
+No compiled executable is committed to this repository. `bin/localsend-controller` is a readable Bash launcher, and `releases/<architecture>.env` pins the release tag, asset name, expected byte size, source commit, and SHA-256 digest for each published architecture. The launcher applies that byte ceiling while downloading, then verifies the exact size and digest before every execution and rejects modified or unexpected artifacts.
 
-`.github/workflows/release-controller.yml` builds releases from tagged source using Rust 1.97.1 and actions pinned by full commit SHA. It publishes the checksum and a GitHub artifact provenance attestation. The regular CI workflow independently downloads that exact release, verifies its checksum and attestation against the expected workflow, tag, and source commit, and only then executes it.
+`.github/workflows/release-controller.yml` builds releases from tagged source using Rust 1.97.1 and actions pinned by full commit SHA. It builds on native x86-64 and ARM64 runners, attests each binary, and publishes both binaries and their checksums in one release. To enable downloads for a new release, commit the reviewed values for each architecture in `releases/x86_64.env` and `releases/aarch64.env` using the existing pin format. The regular CI workflow independently downloads that exact release, verifies its checksum and attestation against the expected workflow, tag, and source commit, and only then executes it.
 
 ## Architecture
 
