@@ -4,17 +4,36 @@ set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-localsend/target}"
-asset="localsend-controller-x86_64-unknown-linux-gnu"
+case "${1:-}" in
+  ""|--install-local) ;;
+  *) echo "Usage: $0 [--install-local]" >&2; exit 2 ;;
+esac
+arch="$(uname -m)"
+case "$arch" in
+  x86_64|aarch64) ;;
+  *) echo "Unsupported controller architecture: $arch" >&2; exit 1 ;;
+esac
+target="$arch-unknown-linux-gnu"
+asset="localsend-controller-$target"
 
 CARGO_TARGET_DIR="$target_dir" cargo build \
+  --target "$target" \
   --locked \
   --release \
   --manifest-path "$repo_root/controller/Cargo.toml"
 
-install -D -m 0755 \
-  "$target_dir/release/localsend-controller" \
-  "$repo_root/dist/$asset"
+install -d -- "$repo_root/dist"
+temporary="$(mktemp "$repo_root/dist/.controller.XXXXXX")"
+trap 'rm -f -- "$temporary"' EXIT
+install -m 0755 -- "$target_dir/$target/release/localsend-controller" "$temporary"
+mv -fT -- "$temporary" "$repo_root/dist/$asset"
 
 digest="$(sha256sum "$repo_root/dist/$asset")"
 printf '%s  %s\n' "${digest%% *}" "$asset" > "$repo_root/dist/$asset.sha256"
 printf 'Built %s\n' "$repo_root/dist/$asset"
+
+if [[ "${1:-}" == --install-local ]]; then
+  size="$(stat --format='%s' -- "$repo_root/dist/$asset")"
+  printf '%s %s\n' "$size" "${digest%% *}" > "$temporary"
+  mv -fT -- "$temporary" "$repo_root/dist/$asset.local-pin"
+fi

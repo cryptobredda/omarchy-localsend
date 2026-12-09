@@ -15,7 +15,10 @@ env:
 
 jobs:
   controller:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -30,22 +33,36 @@ jobs:
       - name: Test
         run: rustup run "$RUST_TOOLCHAIN" cargo test --manifest-path controller/Cargo.toml --locked
       - name: Build
-        run: rustup run "$RUST_TOOLCHAIN" cargo build --manifest-path controller/Cargo.toml --locked --release
+        run: |
+          rustup run "$RUST_TOOLCHAIN" ./scripts/build-controller --install-local
+          ./dist/localsend-controller-"$(uname -m)"-unknown-linux-gnu --version | jq -e '.ok'
+          if [[ "$(uname -m)" == aarch64 && ! -e releases/aarch64.env ]]; then
+            ./bin/localsend-controller --version | jq -e '.ok'
+          fi
 
   release-artifact:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out release metadata
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Verify attested release artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: cryptobredda/omarchy-localsend
         run: |
           set -euo pipefail
-          source controller-release.env
+          arch="$(uname -m)"
+          if [[ "$arch" == aarch64 && ! -e releases/aarch64.env ]]; then
+            echo "ARM64 is source-built until the first ARM64 release is pinned."
+            exit 0
+          fi
+          source "releases/$arch.env"
 
           [[ "$LOCALSEND_CONTROLLER_TAG" =~ ^controller-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$LOCALSEND_CONTROLLER_ASSET" == "localsend-controller-x86_64-unknown-linux-gnu" ]]
+          [[ "$LOCALSEND_CONTROLLER_ASSET" == "localsend-controller-$arch-unknown-linux-gnu" ]]
           [[ "$LOCALSEND_CONTROLLER_SIZE" =~ ^[1-9][0-9]{0,8}$ ]]
           ((LOCALSEND_CONTROLLER_SIZE <= 33554432))
           [[ "$LOCALSEND_CONTROLLER_SHA256" =~ ^[0-9a-f]{64}$ ]]
@@ -54,7 +71,7 @@ jobs:
           release_dir="$(mktemp -d)"
           trap 'rm -rf -- "$release_dir"' EXIT
           gh release download "$LOCALSEND_CONTROLLER_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
+            --repo "$RELEASE_REPO" \
             --dir "$release_dir" \
             --pattern "$LOCALSEND_CONTROLLER_ASSET" \
             --pattern "$LOCALSEND_CONTROLLER_ASSET.sha256"
@@ -67,8 +84,8 @@ jobs:
           sha256sum --check --strict "$LOCALSEND_CONTROLLER_ASSET.sha256"
 
           gh attestation verify "$LOCALSEND_CONTROLLER_ASSET" \
-            --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-controller.yml" \
+            --repo "$RELEASE_REPO" \
+            --signer-workflow "$RELEASE_REPO/.github/workflows/release-controller.yml" \
             --signer-digest "$LOCALSEND_CONTROLLER_SOURCE_SHA" \
             --source-ref "refs/tags/$LOCALSEND_CONTROLLER_TAG" \
             --source-digest "$LOCALSEND_CONTROLLER_SOURCE_SHA" \

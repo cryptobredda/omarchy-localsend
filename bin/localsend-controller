@@ -8,30 +8,17 @@ fail() {
 }
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-metadata="$repo_root/controller-release.env"
+arch="$(uname -m)"
+case "$arch" in
+  x86_64|aarch64) ;;
+  *) fail "unsupported controller architecture: $arch" ;;
+esac
+asset="localsend-controller-$arch-unknown-linux-gnu"
+metadata="$repo_root/releases/$arch.env"
 
-[[ -f "$metadata" && ! -L "$metadata" ]] || fail "missing trusted release metadata"
-
-# shellcheck disable=SC1090
-source "$metadata"
-
-[[ "${LOCALSEND_CONTROLLER_TAG:-}" =~ ^controller-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid release tag"
-[[ "${LOCALSEND_CONTROLLER_ASSET:-}" == "localsend-controller-x86_64-unknown-linux-gnu" ]] || fail "invalid release asset"
-[[ "${LOCALSEND_CONTROLLER_SIZE:-}" =~ ^[1-9][0-9]{0,8}$ ]] || fail "invalid release size"
-((LOCALSEND_CONTROLLER_SIZE <= 33554432)) || fail "release size exceeds the launcher limit"
-[[ "${LOCALSEND_CONTROLLER_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid release checksum"
-[[ "${LOCALSEND_CONTROLLER_SOURCE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "invalid release source commit"
-[[ "$(uname -m)" == "x86_64" ]] || fail "the published controller supports x86-64 Linux only"
-
-command -v curl >/dev/null 2>&1 || fail "curl is required to install the controller"
 command -v head >/dev/null 2>&1 || fail "head is required to bound the controller download"
 command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required to verify the controller"
 command -v stat >/dev/null 2>&1 || fail "stat is required to verify the controller size"
-
-cache_home="${XDG_CACHE_HOME:-${HOME:?HOME is required}/.cache}"
-cache_dir="${LOCALSEND_CONTROLLER_CACHE_DIR:-$cache_home/omarchy-localsend/controllers/$LOCALSEND_CONTROLLER_TAG}"
-controller="$cache_dir/$LOCALSEND_CONTROLLER_ASSET"
-url="https://github.com/cryptobredda/omarchy-localsend/releases/download/$LOCALSEND_CONTROLLER_TAG/$LOCALSEND_CONTROLLER_ASSET"
 
 verify_controller() {
   local candidate="$1"
@@ -44,6 +31,33 @@ verify_controller() {
   digest="$(sha256sum -- "$candidate")" || return 1
   [[ "${digest%% *}" == "$LOCALSEND_CONTROLLER_SHA256" ]]
 }
+
+# Until an official ARM64 pin exists, accept an explicitly installed native build.
+if [[ "$arch" == aarch64 && ! -e "$metadata" ]]; then
+  controller="$repo_root/dist/$asset"
+  local_pin="$controller.local-pin"
+  [[ -f "$local_pin" && ! -L "$local_pin" ]] || fail "build the ARM64 controller first: $repo_root/scripts/build-controller --install-local"
+  read -r LOCALSEND_CONTROLLER_SIZE LOCALSEND_CONTROLLER_SHA256 < "$local_pin"
+  verify_controller "$controller" || fail "local ARM64 controller failed verification; rebuild with --install-local"
+  exec "$controller" "$@"
+fi
+
+[[ -f "$metadata" && ! -L "$metadata" ]] || fail "missing trusted release metadata"
+# shellcheck disable=SC1090
+source "$metadata"
+[[ "${LOCALSEND_CONTROLLER_TAG:-}" =~ ^controller-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid release tag"
+[[ "${LOCALSEND_CONTROLLER_ASSET:-}" == "$asset" ]] || fail "invalid release asset"
+[[ "${LOCALSEND_CONTROLLER_SIZE:-}" =~ ^[1-9][0-9]{0,8}$ ]] || fail "invalid release size"
+((LOCALSEND_CONTROLLER_SIZE <= 33554432)) || fail "release size exceeds the launcher limit"
+[[ "${LOCALSEND_CONTROLLER_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid release checksum"
+[[ "${LOCALSEND_CONTROLLER_SOURCE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail "invalid release source commit"
+
+command -v curl >/dev/null 2>&1 || fail "curl is required to install the controller"
+
+cache_home="${XDG_CACHE_HOME:-${HOME:?HOME is required}/.cache}"
+cache_dir="${LOCALSEND_CONTROLLER_CACHE_DIR:-$cache_home/omarchy-localsend/controllers/$LOCALSEND_CONTROLLER_TAG}"
+controller="$cache_dir/$asset"
+url="https://github.com/cryptobredda/omarchy-localsend/releases/download/$LOCALSEND_CONTROLLER_TAG/$asset"
 
 install -d -m 0700 -- "$cache_dir"
 
