@@ -86,6 +86,37 @@ Panel {
     return Math.max(0, Math.min(1, Number(transfer.completedBytes || 0) / total))
   }
 
+  function receivedPaths(transfer) {
+    if (!transfer || String(transfer.direction || "") !== "incoming") return []
+    var files = transfer.files instanceof Array ? transfer.files : []
+    var paths = []
+    for (var i = 0; i < files.length; i++) {
+      if (String(files[i].state || "") === "completed" && files[i].destinationPath) paths.push(String(files[i].destinationPath))
+    }
+    return paths
+  }
+
+  function parentFolder(path) {
+    var slash = path.lastIndexOf("/")
+    return slash > 0 ? path.substring(0, slash) : "/"
+  }
+
+  // The folder holding every received file, so a folder transfer opens at its top.
+  function receivedFolder(paths) {
+    if (paths.length === 0) return ""
+    var folder = parentFolder(paths[0])
+    for (var i = 1; i < paths.length; i++) {
+      while (folder !== "/" && paths[i].indexOf(folder + "/") !== 0) folder = parentFolder(folder)
+    }
+    return folder
+  }
+
+  function openPath(path) {
+    if (!path) return
+    Quickshell.execDetached(["xdg-open", path])
+    root.close()
+  }
+
   function isTransferActive(transfer) {
     var state = String(transfer && transfer.state || "")
     return state === "preparing" || state === "transferring" || state === "cancelling"
@@ -705,6 +736,8 @@ Panel {
     readonly property bool active: root.isTransferActive(transfer)
     readonly property real progress: root.transferProgress(transfer)
     readonly property bool failed: transfer && String(transfer.state || "") === "failed"
+    readonly property var receivedPaths: root.receivedPaths(transfer)
+    readonly property string receivedFolder: root.receivedFolder(receivedPaths)
 
     foreground: root.foreground
     implicitHeight: transferBody.implicitHeight + Style.space(16)
@@ -761,6 +794,24 @@ Panel {
           font.pixelSize: Style.font.caption
           font.bold: true
           font.letterSpacing: 0.6
+        }
+
+        PanelActionButton {
+          visible: !transferRow.active && transferRow.receivedPaths.length > 0
+          iconText: "󰏌"
+          tooltipText: transferRow.receivedPaths.length === 1 ? "Open file" : "Open folder"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: root.openPath(transferRow.receivedPaths.length === 1 ? transferRow.receivedPaths[0] : transferRow.receivedFolder)
+        }
+
+        PanelActionButton {
+          visible: !transferRow.active && transferRow.receivedPaths.length === 1
+          iconText: "󰉋"
+          tooltipText: "Show in folder"
+          foreground: root.foreground
+          fontFamily: root.fontFamily
+          onClicked: root.openPath(transferRow.receivedFolder)
         }
 
         PanelActionButton {
